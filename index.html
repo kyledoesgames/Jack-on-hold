@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>JACK: ON HOLD — WebXR</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080b18;color:white;font-family:system-ui,Arial}
+canvas{display:block}#hud{position:fixed;z-index:4;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;gap:8px;pointer-events:none}
+.badge{background:#111a2ddd;border:1px solid #51658a;border-radius:14px;padding:9px 13px;font-size:13px;backdrop-filter:blur(8px)}
+#intro{position:fixed;z-index:9;inset:0;display:grid;place-items:center;background:radial-gradient(circle at 50% 35%,#27385c,#080b18 70%);padding:18px}
+.card{max-width:570px;background:#101a30ed;border:1px solid #657ca7;border-radius:24px;padding:25px;text-align:center;box-shadow:0 25px 90px #0009}
+h1{font-size:clamp(32px,7vw,55px);line-height:1;margin:0 0 12px;letter-spacing:2px}p{color:#d6e2ff;line-height:1.5}
+button{border:0;border-radius:13px;padding:12px 18px;margin:5px;background:#8ba5ff;color:#081126;font-weight:850;font-size:15px;cursor:pointer}
+button.alt{background:#263958;color:white}
+#toast{position:fixed;z-index:7;bottom:18px;left:50%;transform:translateX(-50%);background:#111a2eee;border:1px solid #6b83b3;border-radius:14px;padding:12px 17px;max-width:90vw;text-align:center;pointer-events:none}
+#hint{position:fixed;z-index:4;bottom:16px;right:14px;background:#101a2dcc;padding:9px 12px;border-radius:12px;font-size:12px;color:#cbd9fa}
+</style></head><body>
+<div id="hud"><div class="badge">📱 JACK: ON HOLD</div><div class="badge" id="task">Task: Check your phone</div><div class="badge" id="subs">⭐ 0 subscribers</div></div>
+<div id="intro"><div class="card"><h1>JACK:<br>ON HOLD</h1><p>You're Jack, a new YouTuber. Your friends are calling, but whenever you open CapCut, your call goes on hold. Explore your phone, make videos, create AI thumbnails and grow your channel.</p><p><b>Quest:</b> Move with the left thumbstick. Turn with the right thumbstick. Point and press trigger to use apps.<br><b>Desktop:</b> WASD to move, mouse to look, click objects.</p><button id="play">START GAME</button><button class="alt" id="enter">ENTER VR</button><p style="font-size:12px">Calls and apps are fictional simulations. No microphone or real accounts are accessed.</p></div></div>
+<div id="toast">Jack's friends are calling…</div><div id="hint">Left stick: move · Right stick: turn · Trigger: interact</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import {GLTFLoader} from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
+let scene,camera,renderer,rig,raycaster,clock,started=false,targets=[],controllers=[],keys={},yaw=0,pitch=0;
+let call=true,onHold=false,recorded=false,thumb=false,uploaded=false,subs=0,activeApp='home',phoneRoot,screenGroup;
+const task=document.querySelector('#task'),toast=document.querySelector('#toast'),intro=document.querySelector('#intro');
+function say(s){toast.textContent=s;toast.style.display='block';clearTimeout(say.t);say.t=setTimeout(()=>toast.style.display='none',3600)}
+function material(c,em=0){return new THREE.MeshStandardMaterial({color:c,roughness:.45,metalness:.12,emissive:c,emissiveIntensity:em})}
+function addBox(parent,pos,size,color){let m=new THREE.Mesh(new THREE.BoxGeometry(...size),material(color));m.position.set(...pos);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m}
+function label(parent,text,pos,size=0.22,color='#ffffff'){
+ const c=document.createElement('canvas');c.width=512;c.height=128;let x=c.getContext('2d');x.clearRect(0,0,512,128);x.fillStyle=color;x.font='bold 48px system-ui';x.textAlign='center';x.fillText(text,256,82);
+ let t=new THREE.CanvasTexture(c),m=new THREE.Mesh(new THREE.PlaneGeometry(size*4,size),new THREE.MeshBasicMaterial({map:t,transparent:true,side:THREE.DoubleSide}));m.position.set(...pos);parent.add(m);return m;
+}
+function makeButton(parent,name,emoji,color,x,y,action){
+ let g=new THREE.Group();g.position.set(x,y,0.02);parent.add(g);
+ let b=new THREE.Mesh(new THREE.CircleGeometry(.105,32),material(color,.25));g.add(b);
+ let txt=label(g,emoji,[0,0,.012],.11);txt.scale.set(.9,.9,1);
+ let t=label(g,name,[0,-.16,.012],.055);t.scale.set(1.1,1,1);
+ g.userData.action=action;targets.push(g);return g;
+}
+function buildPhone(){
+ phoneRoot=new THREE.Group();phoneRoot.position.set(0,1.35,-2.25);phoneRoot.rotation.y=0;scene.add(phoneRoot);
+ // The supplied pink flip-phone model
+ new GLTFLoader().load('./phone.glb',g=>{
+  let model=g.scene;let box3=new THREE.Box3().setFromObject(model),size=box3.getSize(new THREE.Vector3()),scale=1.28/Math.max(size.x,size.y,size.z);
+  model.scale.setScalar(scale);let center=box3.getCenter(new THREE.Vector3());model.position.set(-center.x*scale,-center.y*scale,-center.z*scale);phoneRoot.add(model);
+ },undefined,()=>say('Phone model could not load — using the built-in phone shell.'));
+ // Add a clean front screen overlay; the model remains visible around it
+ let shell=addBox(phoneRoot,[0,0,.355],[.72,1.22,.055],0x20253a);shell.material=material(0x252b42);
+ let bezel=addBox(phoneRoot,[0,0,.389],[.65,1.12,.018],0x090d18);
+ let screen=new THREE.Mesh(new THREE.PlaneGeometry(.61,1.075),new THREE.MeshBasicMaterial({color:0x111b31}));screen.position.set(0,0,.402);phoneRoot.add(screen);
+ screenGroup=new THREE.Group();screenGroup.position.set(0,0,.414);phoneRoot.add(screenGroup);
+ drawHome();
+}
+function clearScreen(){while(screenGroup.children.length){let o=screenGroup.children.pop();o.geometry?.dispose();if(o.material?.map)o.material.map.dispose();o.material?.dispose()}}
+function screenText(text,y,color='#f6f7ff',size=.06){let c=document.createElement('canvas');c.width=512;c.height=128;let x=c.getContext('2d');x.fillStyle=color;x.font='bold 43px system-ui';x.textAlign='center';x.fillText(text,256,82);let tex=new THREE.CanvasTexture(c),m=new THREE.Mesh(new THREE.PlaneGeometry(.55,.13),new THREE.MeshBasicMaterial({map:tex,transparent:true}));m.position.set(0,y,0);screenGroup.add(m)}
+function screenButton(name,emoji,color,x,y,action){makeButton(screenGroup,name,emoji,color,x,y,action)}
+function drawHome(){activeApp='home';clearScreen();screenText('JACK’S PHONE',.44,'#fff',.07);screenText('THURSDAY  •  9:41',.32,'#a8b9df',.045);
+ screenButton('CALL','☎',0x35a86b,-.18,.08,'call');screenButton('CAPCUT','✂',0x17a9a4,.18,.08,'capcut');
+ screenButton('CAMERA','●',0x8064d8,-.18,-.25,'camera');screenButton('AI THUMB','✦',0xd79b38,.18,-.25,'ai');
+ screenButton('YOUTUBE','▶',0xe34e54,-.18,-.53,'youtube');screenButton('MESSAGES','✉',0x468bd8,.18,-.53,'messages');
+}
+function appPage(title,lines,buttons){clearScreen();screenText(title,.43);lines.forEach((s,i)=>screenText(s,.25-i*.12,'#c8d7fa',.045));buttons.forEach(b=>screenButton(...b));screenButton('HOME','⌂',0x52617e,0,-.51,'home')}
+function action(a){
+ if(!started)return;
+ if(a==='home'){drawHome();return}
+ if(a==='call'){call=!call;onHold=false;appPage('GROUP CALL',[call?'● CONNECTED':'○ CALL ENDED',call?'Friends can hear you':'You left the group call'],[['END / JOIN','☎',0x39a96c,0,-.23,'call']]);say(call?'You joined the group call. Your friends can hear you!':'You left the group call.');task.textContent=call?'Task: Open CapCut':'Task: Rejoin your friends';return}
+ if(a==='capcut'){if(!call){say('Join the group call first!');return}onHold=true;appPage('CAPCUT EDITOR',['✂ Editing your latest clip','CALL STATUS: ON HOLD','Your friends cannot hear you'],[['FINISH','✓',0x2cae91,0,-.25,'finish']]);say('CAPCUT OPENED — you are ON HOLD!');task.textContent='Task: Finish editing';return}
+ if(a==='finish'){onHold=false;appPage('EDIT COMPLETE',['Your video is ready!','Call status: '+(call?'CONNECTED':'ENDED')],[['HOME','⌂',0x52617e,0,-.25,'home']]);say('You finished editing. You are off hold again!');task.textContent='Task: Record a video';return}
+ if(a==='camera'){appPage('CAMERA',['Record a new gaming video','Make something your friends will watch!'],[['RECORD','●',0xd34e63,0,-.25,'record']]);return}
+ if(a==='record'){recorded=true;appPage('VIDEO SAVED',['New video saved to your phone','Next: make an AI thumbnail'],[['MAKE THUMB','✦',0xd79b38,0,-.25,'ai']]);say('You recorded a video!');task.textContent='Task: Make an AI thumbnail';return}
+ if(a==='ai'){if(!recorded){say('Record a video first!');return}thumb=true;appPage('AI THUMBNAIL',['✨ AI design generated!','JACK’S CRAZIEST DAY 😱','Thumbnail saved'],[['YOUTUBE','▶',0xe34e54,0,-.25,'youtube']]);say('Your AI thumbnail is ready!');task.textContent='Task: Upload to YouTube';return}
+ if(a==='youtube'){if(!recorded||!thumb){say('You need a video and an AI thumbnail first.');return}uploaded=true;subs+=25;document.querySelector('#subs').textContent='⭐ '+subs+' subscribers';appPage('YOUR CHANNEL',['Video uploaded successfully!','+25 subscribers','Your channel is growing!'],[['HOME','⌂',0x52617e,0,-.25,'home']]);say('UPLOAD COMPLETE! You gained 25 subscribers.');task.textContent='Task: Check your friends’ call';return}
+ if(a==='messages'){appPage('MESSAGES',['Friends: “JACK?? WHERE ARE YOU?”','Friends: “You’re on hold again 😂”'],[['REPLY','↗',0x468bd8,0,-.25,'reply']]);return}
+ if(a==='reply'){say('Message sent: “Sorry, CapCut put me on hold!”');drawHome();return}
+}
+function interact(source){raycaster.setFromCamera(new THREE.Vector2(0,0),camera);let hits=raycaster.intersectObjects(targets,true);if(!hits.length){say('Aim at an app icon and press trigger.');return}let o=hits[0].object;while(o&&!o.userData.action)o=o.parent;if(o?.userData.action)action(o.userData.action)}
+function init(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x090e1d);scene.fog=new THREE.Fog(0x090e1d,10,28);
+ camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,100);
+ rig=new THREE.Group();rig.position.set(0,0,2.7);scene.add(rig);camera.position.set(0,1.65,0);rig.add(camera);
+ renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));renderer.setSize(innerWidth,innerHeight);renderer.xr.enabled=true;renderer.shadowMap.enabled=true;document.body.appendChild(renderer.domElement);
+ scene.add(new THREE.HemisphereLight(0xa9c8ff,0x1a142a,2.1));let light=new THREE.DirectionalLight(0xffe5ce,2.2);light.position.set(-4,8,5);light.castShadow=true;scene.add(light);
+ let floor=new THREE.Mesh(new THREE.PlaneGeometry(35,35),material(0x202b43));floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+ let grid=new THREE.GridHelper(35,35,0x43577c,0x2a3a59);grid.position.y=.006;scene.add(grid);
+ // polished creator studio
+ addBox(scene,[0,1.9,-6],[12,4,.2],0x17243d);addBox(scene,[-6,1.9,-2],[.2,4,12],0x17243d);addBox(scene,[6,1.9,-2],[.2,4,12],0x17243d);
+ addBox(scene,[0,.72,-4.8],[4,.16,1.2],0x694a38);addBox(scene,[0,1.55,-5.25],[2.1,1.25,.12],0x263b5d);
+ let monitor=addBox(scene,[0,1.55,-5.17],[1.8,1.02,.05],0x111b30);
+ label(scene,'JACK • CREATOR STUDIO',[0,2.35,-5.05],.18,'#b8d0ff');
+ buildPhone();
+ // ceiling lights
+ for(let x of [-3,3]){let l=new THREE.PointLight(0x7d9eff,12,8);l.position.set(x,3,-2);scene.add(l)}
+ raycaster=new THREE.Raycaster();clock=new THREE.Clock();
+ document.addEventListener('keydown',e=>keys[e.key.toLowerCase()]=true);document.addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+ renderer.domElement.addEventListener('click',()=>{if(started&&!renderer.xr.isPresenting)interact()});
+ document.addEventListener('mousemove',e=>{if(document.pointerLockElement===renderer.domElement){rig.rotation.y-=e.movementX*.002;camera.rotation.x=Math.max(-1.2,Math.min(1.2,camera.rotation.x-e.movementY*.002))}});
+ renderer.domElement.addEventListener('click',()=>{if(started&&!renderer.xr.isPresenting)renderer.domElement.requestPointerLock?.()});
+ for(let i=0;i<2;i++){let c=renderer.xr.getController(i);c.addEventListener('select',()=>interact(c));scene.add(c);controllers.push(c)}
+ renderer.setAnimationLoop(loop);window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+}
+function start(){started=true;intro.style.display='none';say('Your friends: “Jack? You there?” Pick an app on your phone.');task.textContent='Task: Check your phone'}
+function loop(){
+ if(started){
+  if(renderer.xr.isPresenting){
+   const session=renderer.xr.getSession();for(const src of session?.inputSources||[]){if(!src.gamepad)continue;let a=src.gamepad.axes||[];let handed=src.handedness;
+    if(handed==='left'){let x=a.length>=4?a[2]:a[0],y=a.length>=4?a[3]:a[1];if(Math.hypot(x,y)>.15){let f=new THREE.Vector3(0,0,-1).applyQuaternion(rig.quaternion);let r=new THREE.Vector3(1,0,0).applyQuaternion(rig.quaternion);rig.position.addScaledVector(f,-y*.055);rig.position.addScaledVector(r,x*.055)}}
+    if(handed==='right'){let x=a.length>=4?a[2]:a[0];if(Math.abs(x)>.18)rig.rotation.y-=x*.035}
+   }
+  }else{
+   let f=new THREE.Vector3(-Math.sin(rig.rotation.y),0,-Math.cos(rig.rotation.y)),r=new THREE.Vector3(Math.cos(rig.rotation.y),0,-Math.sin(rig.rotation.y)),s=.075;
+   if(keys.w||keys.arrowup)rig.position.addScaledVector(f,s);if(keys.s||keys.arrowdown)rig.position.addScaledVector(f,-s);
+   if(keys.a||keys.arrowleft)rig.position.addScaledVector(r,-s);if(keys.d||keys.arrowright)rig.position.addScaledVector(r,s);
+  }
+ }
+ renderer.render(scene,camera);
+}
+init();
+document.querySelector('#play').onclick=start;
+document.querySelector('#enter').onclick=async()=>{try{let session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});await renderer.xr.setSession(session);start()}catch(e){say('VR could not start: '+e.message)}};
+</script></body></html>
